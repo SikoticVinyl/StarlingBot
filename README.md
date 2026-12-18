@@ -43,7 +43,11 @@ Supported exports: Wells Fargo (Download Account Activity → comma delimited), 
 1. Instructions + categories + known merchants → marked with `cache_control` and cached
 2. This batch of transactions → after the breakpoint, so it never breaks the cache
 
-Run with `--show-prompt` to see where the breakpoint sits. With `--classify`, the token line shows `cache_write` on the first call and `cache_read` on later ones.
+Run with `--show-prompt` to see where the breakpoint sits. With `--classify`, the token line shows `cache_write` on the first call and `cache_read` on calls within the next 5 minutes.
+
+Two honest caveats:
+- **Minimum size.** A prefix shorter than the model's minimum cacheable length (512 tokens for Haiku 5.5) is just processed normally. The starter prefix is about 350 tokens, so caching switches on once the rules and examples grow past that.
+- **Time window.** The cache lasts 5 minutes (refreshed on each hit). One CSV a month means mostly cache writes. It pays off when calls come in bursts: several CSVs at once, quick-logs, or chatting with the bot.
 
 ## Quick start
 
