@@ -31,6 +31,15 @@ class PipelineResult:
             for t, cat in sorted(self.categorized, key=lambda x: x[0].date)
         ]
 
+    masked: int = 0                                   # identifiers hidden
+    review: list[str] = field(default_factory=list)   # gray-zone numbers kept
+
+    def scrub_report(self) -> str:
+        line = f"🛡️ {self.masked} account/card/reference numbers hidden"
+        if self.review:
+            line += f" · kept for your review: {', '.join(sorted(set(self.review)))}"
+        return line
+
     def summary(self) -> str:
         return (f"{self.total} rows read | {self.duplicates} already logged | "
                 f"{len(self.categorized)} categorized | {len(self.skipped)} skipped | "
@@ -56,7 +65,9 @@ def run(csv_text: str, use_claude: bool = False) -> PipelineResult:
 
     rules = load_rules()
     categorized, skipped, unknown = sort_transactions(fresh, rules)
-    result = PipelineResult(len(txns), len(txns) - len(fresh), categorized, skipped, unknown)
+    result = PipelineResult(len(txns), len(txns) - len(fresh), categorized, skipped, unknown,
+                            masked=sum(len(t.masked) for t in txns),
+                            review=[n for t in txns for n in t.review])
 
     if use_claude and unknown:
         from .classify import classify

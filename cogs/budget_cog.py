@@ -73,7 +73,11 @@ class Budget(commands.Cog):
                 await message.channel.send(f"Couldn't read `{filename}`: {err}")
                 continue
 
-            embed = discord.Embed(title=f"✦ {filename}", description=result.summary(), color=PURPLE)
+            embed = discord.Embed(
+                title=f"✦ {filename}",
+                description=f"{result.summary()}\n{result.scrub_report()}",
+                color=PURPLE,
+            )
             if result.unknown:
                 embed.add_field(
                     name="Need you",

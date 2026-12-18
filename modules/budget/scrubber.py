@@ -14,31 +14,53 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-# Any run of 4+ digits in a description gets masked. That catches account
-# numbers, card last-fours, reference numbers and confirmation codes.
-# Store numbers ("MAVERIK 0423") get masked too, which is harmless and
-# actually makes merchant matching more consistent.
-LONG_DIGITS = re.compile(r"\d{4,}")
-# "x1234", "XX1234", "...1234", "*1234" style suffixes
-MASKED_SUFFIX = re.compile(r"(?i)(?:x{1,}|\*{1,}|\.{2,})\s?\d{2,}")
-# card / acct / ref labels followed by digits, even short ones
-# (also catches alphanumeric reference codes like "REF #IB0K7LMNP2")
-LABELED_NUMBER = re.compile(
-    r"(?i)\b(card|acct|account|ref|conf|confirmation|id|trace|ach|transaction)\b"
-    r"\s*[#:]*\s*[A-Z0-9]*\d[A-Z0-9]*"
+MASK = "####"
+
+# ── What gets masked, and why ────────────────────────────────────────────
+# The goal is to hide identifiers that point at YOUR accounts while keeping
+# the details that tell you WHERE you spent: store numbers (#0423), zip
+# codes, short dates, merchant phone numbers.
+#
+#   1. KNOWN   your own card/account digits, listed in .env. Masked anywhere,
+#              labeled or not. This is the precise layer: it knows your numbers.
+#   2. LABELED a code right after a word that means "identifier follows":
+#              CARD 4417, ACCT ####, ending in 1234, REF #IB0K7LMNP2
+#   3. HALF-MASKED  the bank's own partial masks: XXXXXX9921, ...7781, **4417
+#   4. LONG    8+ digits in a row. Never a store number; always a card,
+#              account, routing or trace number.
+#
+# Anything else is kept. 6-7 digit runs that survive are kept but flagged
+# for review, since they're the gray zone.
+
+LABELED = re.compile(
+    r"(?i)\b(card|acct|account|chk|checking|sav|savings|ref|conf|confirmation|"
+    r"transaction|trace|id|ending in|ending)\b(\s*[#:]*\s*)([A-Z0-9-]*\d[A-Z0-9-]*)"
 )
+HALF_MASKED = re.compile(r"(?i)(?<![A-Z])(?:x{2,}|\*{2,}|\.{2,})\s?\d{2,}")
+LONG_RUN = re.compile(r"\d{8,}")
+GRAY_ZONE = re.compile(r"(?<!\d)\d{6,7}(?!\d)")
+
 # Bank boilerplate that adds nothing to the Note column
 BOILERPLATE = re.compile(
     r"(?i)^(recurring payment|purchase) authorized on \d{1,2}/\d{1,2}\s+|\s+card\s+####$|\s+S####"
 )
 
-MASK = "####"
+
+def known_digits_from_env() -> tuple[str, ...]:
+    """STARLING_KNOWN_ACCOUNT_DIGITS=4417,9921,3301  (last-4s of your cards/accounts)."""
+    raw = os.getenv("STARLING_KNOWN_ACCOUNT_DIGITS", "")
+    digits = tuple(d.strip() for d in raw.split(",") if d.strip())
+    bad = [d for d in digits if not d.isdigit() or len(d) < 4]
+    if bad:
+        raise ValueError(f"STARLING_KNOWN_ACCOUNT_DIGITS needs 4+ digit numbers, got {bad}")
+    return digits
 
 
 @dataclass
@@ -47,6 +69,8 @@ class Transaction:
     amount: Decimal    # negative = money out
     description: str   # scrubbed
     source: str        # "wells_fargo" | "chase_checking" | "chase_credit"
+    masked: tuple[str, ...] = ()   # reasons, e.g. ("known", "labeled:card")
+    review: tuple[str, ...] = ()   # gray-zone numbers kept, worth a glance
 
     @property
     def is_spending(self) -> bool:
@@ -65,20 +89,50 @@ class Transaction:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["amount"] = f"{self.amount:.2f}"
+        d.pop("masked")
+        d.pop("review")
         return d
 
 
-def scrub_text(text: str) -> str:
-    """Remove anything that looks like an account, card or reference number."""
-    text = LABELED_NUMBER.sub(lambda m: f"{m.group(1).upper()} {MASK}", text)
-    text = MASKED_SUFFIX.sub(MASK, text)
-    text = LONG_DIGITS.sub(MASK, text)
-    return re.sub(r"\s{2,}", " ", text).strip()
+def scrub_with_report(text: str, known: tuple[str, ...] = ()) -> tuple[str, list[str], list[str]]:
+    """Returns (clean_text, reasons_masked, gray_zone_numbers_kept)."""
+    reasons: list[str] = []
+
+    def mask(reason):
+        def _sub(m):
+            reasons.append(reason)
+            return MASK
+        return _sub
+
+    # 1. your own numbers, anywhere: the digit run that contains/ends with them
+    if known:
+        pattern = re.compile(r"(?<!\d)\d*(?:" + "|".join(map(re.escape, known)) + r")(?!\d)")
+        text = pattern.sub(mask("known"), text)
+
+    # 2. labeled identifiers: keep the label, mask the code
+    def _labeled(m):
+        if m.group(3) == MASK or MASK in m.group(3):
+            return m.group(0)
+        reasons.append(f"labeled:{m.group(1).lower()}")
+        return f"{m.group(1)}{m.group(2)}{MASK}"
+    text = LABELED.sub(_labeled, text)
+
+    # 3. the bank's half-masks, 4. long runs
+    text = HALF_MASKED.sub(mask("half-masked"), text)
+    text = LONG_RUN.sub(mask("long"), text)
+
+    text = re.sub(r"#{5,}", MASK, text)          # tidy "#" + "####" → "####"
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text, reasons, GRAY_ZONE.findall(text)
+
+
+def scrub_text(text: str, known: tuple[str, ...] = ()) -> str:
+    return scrub_with_report(text, known)[0]
 
 
 def normalize_merchant(description: str) -> str:
-    """Lowercase, drop masks and bank boilerplate so 'MAVERIK #### ANYTOWN UT'
-    and 'Maverik #### Anytown' compare equal."""
+    """Lowercase, drop masks and bank boilerplate so 'MAVERIK #0423 ANYTOWN UT'
+    and 'Maverik #423 Anytown' compare equal."""
     d = description.lower()
     d = re.sub(r"purchase authorized on \d{1,2}/\d{1,2}", "", d)
     d = re.sub(r"recurring payment authorized on \d{1,2}/\d{1,2}", "", d)
@@ -122,27 +176,24 @@ def detect_format(rows: list[list[str]]) -> str:
     raise ValueError("Unrecognized CSV format. Supported: Wells Fargo, Chase checking, Chase credit.")
 
 
-def parse_csv(text: str) -> list[Transaction]:
+def parse_csv(text: str, known: tuple[str, ...] | None = None) -> list[Transaction]:
+    known = known_digits_from_env() if known is None else known
     rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
     fmt = detect_format(rows)
-    txns: list[Transaction] = []
+
+    def make(date: str, amount: str, desc: str) -> Transaction:
+        clean, reasons, review = scrub_with_report(desc, known)
+        return Transaction(_parse_date(date), _parse_amount(amount), clean, fmt,
+                           tuple(reasons), tuple(review))
 
     if fmt == "wells_fargo":
-        for r in rows:
-            txns.append(Transaction(_parse_date(r[0]), _parse_amount(r[1]), scrub_text(r[4]), fmt))
-    else:
-        header = [c.strip().lower() for c in rows[0]]
-        col = {name: i for i, name in enumerate(header)}
-        date_col = col["posting date"] if fmt == "chase_checking" else col["transaction date"]
-        for r in rows[1:]:
-            txns.append(Transaction(
-                _parse_date(r[date_col]),
-                _parse_amount(r[col["amount"]]),
-                scrub_text(r[col["description"]]),
-                fmt,
-            ))
-    return txns
+        return [make(r[0], r[1], r[4]) for r in rows]
+
+    header = [c.strip().lower() for c in rows[0]]
+    col = {name: i for i, name in enumerate(header)}
+    date_col = col["posting date"] if fmt == "chase_checking" else col["transaction date"]
+    return [make(r[date_col], r[col["amount"]], r[col["description"]]) for r in rows[1:]]
 
 
-def parse_file(path: str | Path) -> list[Transaction]:
-    return parse_csv(Path(path).read_text(encoding="utf-8-sig"))
+def parse_file(path: str | Path, known: tuple[str, ...] | None = None) -> list[Transaction]:
+    return parse_csv(Path(path).read_text(encoding="utf-8-sig"), known)

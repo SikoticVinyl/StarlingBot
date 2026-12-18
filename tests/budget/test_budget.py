@@ -3,9 +3,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from modules.budget.rules import load_rules, sort_transactions
-from modules.budget.scrubber import detect_format, parse_file, scrub_text
+import pytest
+
+from modules.budget.scrubber import parse_file, scrub_text, scrub_with_report
 
 FIX = Path(__file__).parent / "fixtures"
+MINE = ("4417", "9921", "3301", "7781")  # fake "my account" last-4s used in the fixtures
 
 
 def test_detects_formats():
@@ -15,18 +18,56 @@ def test_detects_formats():
     assert chase[0].source == "chase_checking"
 
 
-def test_no_long_digit_runs_survive():
+# ── MUST mask: anything pointing at an account ──────────────────────────
+@pytest.mark.parametrize("raw, secret", [
+    ("WINCO CARD 4417", "4417"),
+    ("ACCT XXXXXX9921", "9921"),
+    ("Transfer from CHK ...7781", "7781"),
+    ("SAVINGS XXXXXX3301", "3301"),
+    ("TRANSFER TO SAV 3301 FROM CHK 7781", "3301"),
+    ("Payment to Chase card ending in 1234", "1234"),
+    ("ONLINE TRANSFER REF #IB0K7LMNP2", "IB0K7LMNP2"),
+    ("CONF# 88213", "88213"),
+    ("PPD ID: 1234567890", "1234567890"),
+    ("MAVERIK S386306789012345", "386306789012345"),     # Wells Fargo trace
+    ("transaction#: 23847561902", "23847561902"),
+    ("SOMETHING 4111111111111111", "4111111111111111"),  # bare card number
+])
+def test_masks_account_identifiers(raw, secret):
+    assert secret not in scrub_text(raw), scrub_text(raw)
+
+
+def test_known_digits_masked_even_without_a_label():
+    # "4417" alone looks like a store number; only knowing it's YOUR card catches it
+    assert "4417" in scrub_text("WEIRD BANK FORMAT 4417")
+    assert "4417" not in scrub_text("WEIRD BANK FORMAT 4417", known=MINE)
+
+
+# ── MUST keep: the details that tell you where you spent ────────────────
+@pytest.mark.parametrize("raw, kept", [
+    ("MAVERIK #0423 FILLMORE UT", "#0423"),          # store number
+    ("SMITHS FOOD #4421 ANYTOWN UT 84095", "84095"),  # zip code
+    ("SMITHS FOOD #4421 ANYTOWN UT 84095", "#4421"),
+    ("PURCHASE AUTHORIZED ON 11/02 CAFE RIO", "11/02"),  # date
+    ("VERIZON WIRELESS 800-922-0204", "800-922-0204"),  # merchant phone
+    ("AMZN Mktp US*2K4AB1C90", "2K4AB1C90"),          # order code, not an account
+    ("CARDINAL BOOKS 1123", "1123"),                  # "card" inside a word isn't a label
+])
+def test_keeps_merchant_details(raw, kept):
+    assert kept in scrub_text(raw, known=MINE), scrub_text(raw, known=MINE)
+
+
+def test_report_says_why_and_flags_gray_zone():
+    clean, reasons, review = scrub_with_report("WALMART STORE 123456 CARD 4417", MINE)
+    assert reasons == ["known"]
+    assert review == ["123456"]          # kept, but flagged for a human glance
+
+
+def test_no_secrets_survive_fixtures():
     for name in ("wells_fargo_sample.csv", "chase_checking_sample.csv"):
-        for t in parse_file(FIX / name):
-            assert not re.search(r"\d{4,}", t.description), t.description
-
-
-def test_card_and_account_suffixes_masked():
-    assert "4417" not in scrub_text("WINCO CARD 4417")
-    assert "9921" not in scrub_text("ACCT XXXXXX9921")
-    assert "7781" not in scrub_text("Transfer from CHK ...7781")
-    assert "3301" not in scrub_text("SAVINGS XXXXXX3301")
-    assert "IB0K7LMNP2" not in scrub_text("ONLINE TRANSFER REF #IB0K7LMNP2")
+        for t in parse_file(FIX / name, known=MINE):
+            assert not re.search(r"\d{8,}", t.description), t.description
+            assert not any(d in t.description for d in MINE), t.description
 
 
 def test_note_strips_bank_boilerplate():
@@ -80,7 +121,7 @@ def test_pipeline_rows_match_spending_log_shape(tmp_path, monkeypatch):
 
     first = pipeline.run(text)
     rows = first.log_rows("Dana")
-    assert rows[0] == ["11/03/2026", "Gas", "$45.10", "Dana", "MAVERIK ##### ANYTOWN UT"]
+    assert rows[0] == ["11/03/2026", "Gas", "$45.10", "Dana", "MAVERIK #0423 ANYTOWN UT"]
 
     # after committing, the same file is all duplicates
     pipeline.commit_to_ledger(first)

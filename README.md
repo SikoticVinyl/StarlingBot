@@ -28,7 +28,7 @@ bank CSV ─► scrub ─► dedupe ─► rules ─► Claude (leftovers only) 
 
 | Step | What it does | Why |
 |------|-------------|-----|
-| **Scrub** | Deterministic Python. Masks any 4+ digit run, card/acct/ref codes, `XXXX1234` suffixes | Raw bank data never reaches an AI. Predictable every time. |
+| **Scrub** | Deterministic Python, four layers: your own last-4s, labeled codes (CARD, ACCT, ending in, REF), bank half-masks (`XXXX1234`), and 8+ digit runs. Store numbers, zips, dates, and merchant phones are kept. | Raw bank data never reaches an AI, and you still know where you spent. Every mask has a reason, and gray-zone numbers are flagged for review. |
 | **Dedupe** | Fingerprints date + amount + merchant into a local ledger | The same charge is never logged twice, even on re-upload. |
 | **Rules** | `rules.json` maps merchant keywords to categories | Zero API cost for anything already known. |
 | **Claude** | Only unknown merchants, with a cached prompt | Cheap: Haiku + cache hits. |

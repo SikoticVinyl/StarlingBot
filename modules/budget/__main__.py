@@ -55,7 +55,7 @@ def main() -> None:
 
     for note in result.claude_notes:
         print(f"  claude: {note}")
-    print(f"\n{result.summary()}")
+    print(f"\n{result.summary()}\n{result.scrub_report()}")
     for t in result.unknown:
         print(f"  ? {t.date}  ${abs(t.amount):>8.2f}  {t.note}")
     print(f"\nScrubbed copy: {scrubbed}\nSpending Log rows: {log_path}")
