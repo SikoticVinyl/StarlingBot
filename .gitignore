@@ -1,0 +1,19 @@
+# secrets
+.env
+
+# real money data never goes to GitHub
+data/
+out/
+statements/
+*.csv
+!tests/**/fixtures/*.csv
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# your learned merchant rules (a map of where you shop)
+modules/budget/rules.json
