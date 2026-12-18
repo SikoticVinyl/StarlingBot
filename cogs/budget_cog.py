@@ -12,6 +12,7 @@ Next step: replace step 3's file with a direct write to the Spending Log tab.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import os
@@ -63,7 +64,11 @@ class Budget(commands.Cog):
 
         for filename, text in files:
             try:
-                result = pipeline.run(text, use_claude=bool(os.getenv("ANTHROPIC_API_KEY")))
+                # Run in a worker thread: the Claude call is blocking, and the bot
+                # must keep answering Discord's heartbeat while it waits.
+                result = await asyncio.to_thread(
+                    pipeline.run, text, bool(os.getenv("ANTHROPIC_API_KEY"))
+                )
             except ValueError as err:
                 await message.channel.send(f"Couldn't read `{filename}`: {err}")
                 continue

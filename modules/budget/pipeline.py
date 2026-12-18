@@ -60,8 +60,12 @@ def run(csv_text: str, use_claude: bool = False) -> PipelineResult:
 
     if use_claude and unknown:
         from .classify import classify
+        # Match answers by id, not position. If Claude skips or reorders a row,
+        # that transaction stays "unknown" instead of silently disappearing.
+        answers = {r.get("id"): r for r in classify(unknown, rules)}
         still_unknown = []
-        for t, r in zip(unknown, classify(unknown, rules)):
+        for i, t in enumerate(unknown):
+            r = answers.get(i, {"category": "UNSURE"})
             if r["category"] == "UNSURE":
                 still_unknown.append(t)
             elif r["category"] == "SKIP":

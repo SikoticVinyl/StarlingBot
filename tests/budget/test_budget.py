@@ -59,6 +59,20 @@ def test_rules_sort_sample():
     assert any("CAFE RIO" in t.description for t in unknown)
 
 
+def test_claude_missing_answer_keeps_row_unknown(tmp_path, monkeypatch):
+    """If Claude skips a row, it must stay 'need you', never vanish."""
+    from modules.budget import classify as classify_mod, pipeline
+    monkeypatch.setattr(pipeline, "LEDGER", tmp_path / "ledger.json")
+    text = (FIX / "wells_fargo_sample.csv").read_text() + \
+        '"11/20/2026","-9.50","*","","PURCHASE AUTHORIZED ON 11/19 MYSTERY SHOP CARD 4417"\n'
+    # fake Claude: answers only id 1, ignores id 0
+    monkeypatch.setattr(classify_mod, "classify",
+                        lambda txns, rules: [{"id": 1, "category": "Misc spending"}])
+    result = pipeline.run(text, use_claude=True)
+    assert any("CAFE RIO" in t.note for t in result.unknown)
+    assert any("MYSTERY" in t.note for t, c in result.categorized)
+
+
 def test_pipeline_rows_match_spending_log_shape(tmp_path, monkeypatch):
     from modules.budget import pipeline
     monkeypatch.setattr(pipeline, "LEDGER", tmp_path / "ledger.json")
